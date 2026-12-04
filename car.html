@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Toyota Shas Point-Lines</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<script>
+
+const TAU = Math.PI * 2;
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', { antialias: true, alpha: false, preserveDrawingBuffer: true });
+
+let _s = 20261204;
+function rand() { _s = (_s * 1664525 + 1013904223) >>> 0; return _s / 4294967296; }
+const rnd = (a, b) => a + rand() * (b - a);
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
+const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const LIGHT = norm([-0.35, 0.65, 0.68]);
+
+const PTS = [], HAIR = [], CONN = [];
+const surfSamples = [];
+function put(arr, p, c, v, seed, flag) { arr.push(p[0], p[1], p[2], c[0], c[1], c[2], v[0], v[1], v[2], seed, flag); }
+
+const C = {
+beigeDark: [0.56, 0.46, 0.30],
+beigeMid: [0.82, 0.70, 0.48],
+beigeLight: [0.96, 0.88, 0.70],
+stripeRed: [0.76, 0.14, 0.14],
+stripeGold: [0.90, 0.56, 0.16],
+chrome: [0.88, 0.90, 0.94],
+darkTrim: [0.16, 0.16, 0.18],
+glass: [0.24, 0.34, 0.44],
+glassGlow: [0.58, 0.72, 0.86],
+tireBlack: [0.12, 0.12, 0.14],
+rimSilver: [0.78, 0.80, 0.84],
+headlight: [1.0, 0.96, 0.82],
+taillight: [0.95, 0.16, 0.14],
+};
+
+function addBox(x0, x1, y0, y1, z0, z1, nPts, colorFn, edgeGlow = true) {
+for (let i = 0; i < nPts; i++) {
+const face = (rand() * 6) | 0;
+let u = rand(), v = rand();
+let x, y, z, n;
+if (face === 0) { x = x1; y = y0 + u * (y1 - y0); z = z0 + v * (z1 - z0); n = [1, 0, 0]; }
+else if (face === 1) { x = x0; y = y0 + u * (y1 - y0); z = z0 + v * (z1 - z0); n = [-1, 0, 0]; }
+else if (face === 2) { x = x0 + u * (x1 - x0); y = y1; z = z0 + v * (z1 - z0); n = [0, 1, 0]; }
+else if (face === 3) { x = x0 + u * (x1 - x0); y = y0; z = z0 + v * (z1 - z0); n = [0, -1, 0]; }
+else if (face === 4) { x = x0 + u * (x1 - x0); y = y0 + v * (y1 - y0); z = z1; n = [0, 0, 1]; }
+else { x = x0 + u * (x1 - x0); y = y0 + v * (y1 - y0); z = z0; n = [0, 0, -1]; }
+
+const edgeU = Math.min(u, 1 - u), edgeV = Math.min(v, 1 - v);
+const isEdge = edgeGlow && (edgeU < 0.045 || edgeV < 0.045);
+
+let c = colorFn(x, y, z, n, u, v, face);
+const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+let sh = (0.42 + 0.72 * diff) * rnd(0.86, 1.14);
+if (isEdge) sh *= 1.32;
+c = [Math.min(1, c[0] * sh), Math.min(1, c[1] * sh), Math.min(1, c[2] * sh)];
+
+const p = [x, y, z];
+put(PTS, p, c, [0, 0, 0], rand(), 0);
+if (i % 18 === 0) surfSamples.push(p);
+if (isEdge && rand() < 0.14) {
+const seed = rand();
+const d = [n[0] * 0.025 + rnd(-0.01, 0.01), n[1] * 0.025 + rnd(-0.01, 0.01), n[2] * 0.025 + rnd(-0.01, 0.01)];
+put(HAIR, p, c, d, seed, 0);
+put(HAIR, p, [1, 0.96, 0.88], d, seed, 1);
+}
+}
+}
+
+function addWheel(cx, cy, cz, radius, width, nPts) {
+for (let i = 0; i < nPts; i++) {
+const a = rnd(0, TAU);
+const side = rand() < 0.65;
+let x, y, z, c, n;
+if (side) {
+const rFrac = Math.sqrt(rand());
+const r = radius * (0.22 + 0.78 * rFrac);
+const sgn = cz >= 0 ? 1 : -1;
+z = cz + sgn * (width * 0.5);
+x = cx + Math.cos(a) * r;
+y = cy + Math.sin(a) * r;
+n = [0, 0, sgn];
+if (rFrac < 0.56) {
+const spoke = Math.abs(Math.sin(a * 3));
+c = mix3(C.rimSilver, [0.35, 0.37, 0.42], spoke > 0.75 ? 0.1 : 0.65);
+} else {
+c = mix3(C.tireBlack, [0.24, 0.24, 0.28], smooth(0.88, 1.0, rFrac) * 0.6);
+}
+} else {
+z = cz + rnd(-width * 0.5, width * 0.5);
+x = cx + Math.cos(a) * radius;
+y = cy + Math.sin(a) * radius;
+n = [Math.cos(a), Math.sin(a), 0];
+const tread = Math.sin(a * 24) > 0 ? 1.15 : 0.85;
+c = C.tireBlack.map(v => v * tread);
+}
+const diff = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+const sh = (0.45 + 0.75 * diff) * rnd(0.85, 1.15);
+const p = [x, y, z];
+put(PTS, p, c.map(v => Math.min(1, v * sh)), [0, 0, 0], rand(), 0);
+if (i % 25 === 0) surfSamples.push(p);
+}
+}
+
+function addLineSeg(a, b, col, steps = 28) {
+for (let i = 0; i <= steps; i++) {
+const t = i / steps;
+const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+put(PTS, p, col, [0, 0, 0], rand(), 0);
+if (i < steps) {
+const p2 = [a[0] + (b[0] - a[0]) * ((i + 1) / steps), a[1] + (b[1] - a[1]) * ((i + 1) / steps), a[2] + (b[2] - a[2]) * ((i + 1) / steps)];
+put(CONN, p, col, [0, 0, 0], rand(), 0);
+put(CONN, p2, col, [0, 0, 0], rand(), 0);
+}
+}
+}
+
+function bodyPaint(x, y, z) {
+let c = mix3(C.beigeDark, C.beigeMid, smooth(-0.35, 0.25, y));
+c = mix3(c, C.beigeLight, smooth(0.15, 0.45, y) * 0.65);
+// Classic Shas side heritage stripes
+if (Math.abs(z) > 0.46 && y > -0.06 && y < 0.04 && x > -1.35 && x < 0.85) {
+if (y > 0.005) c = C.stripeRed;
+else if (y > -0.025) c = C.stripeGold;
+else c = C.stripeRed;
+}
+return c;
+}
+
+function buildShas() {
+// Rear pickup bed (صندوق الشاص)
+addBox(-1.45, -0.18, -0.22, 0.16, -0.52, 0.52, 26000, (x, y, z, n) => {
+if (n[1] > 0.5 && x > -1.38 && x < -0.24 && Math.abs(z) < 0.45) {
+return [0.22, 0.18, 0.14]; // dark bed interior
+}
+if (x < -1.42 && Math.abs(z) > 0.36 && y > -0.14 && y < 0.06) {
+return C.taillight;
+}
+return bodyPaint(x, y, z);
+});
+
+// Bed side rails & roll bar (حنايا الصندوق)
+addLineSeg([-0.24, 0.16, 0.48], [-0.24, 0.56, 0.44], C.chrome, 30);
+addLineSeg([-0.24, 0.16, -0.48], [-0.24, 0.56, -0.44], C.chrome, 30);
+addLineSeg([-0.24, 0.56, -0.44], [-0.24, 0.56, 0.44], C.chrome, 36);
+addLineSeg([-1.40, 0.16, 0.48], [-0.24, 0.16, 0.48], C.chrome, 40);
+addLineSeg([-1.40, 0.16, -0.48], [-0.24, 0.16, -0.48], C.chrome, 40);
+
+// Cabin lower body (الغمارة السفلية)
+addBox(-0.18, 0.58, -0.22, 0.18, -0.52, 0.52, 18000, (x, y, z) => bodyPaint(x, y, z));
+
+// Cabin upper / roof & windows (سقف الغمارة والزجاج)
+addBox(-0.16, 0.42, 0.18, 0.56, -0.46, 0.46, 16000, (x, y, z, n) => {
+if (n[1] > 0.5) return C.beigeLight;
+if (n[0] > 0.5 && y > 0.22 && y < 0.51 && Math.abs(z) < 0.40) {
+return mix3(C.glass, C.glassGlow, smooth(0.22, 0.51, y) * 0.7); // windshield
+}
+if (Math.abs(n[2]) > 0.5 && y > 0.23 && y < 0.50 && x > -0.10 && x < 0.34) {
+return mix3(C.glass, C.glassGlow, 0.45); // side window
+}
+if (n[0] < -0.5 && y > 0.24 && y < 0.48 && Math.abs(z) < 0.36) {
+return C.glass; // rear cab window
+}
+return C.beigeLight;
+});
+
+// Hood / engine bay (الكبوت الأمامي الطويل)
+addBox(0.58, 1.38, -0.22, 0.15, -0.50, 0.50, 22000, (x, y, z, n) => {
+// Front grille & round/square headlights
+if (n[0] > 0.5) {
+if (y > -0.06 && y < 0.09 && Math.abs(z) > 0.30 && Math.abs(z) < 0.45) {
+return C.headlight;
+}
+if (y > -0.07 && y < 0.09 && Math.abs(z) <= 0.28) {
+return Math.sin(z * 48) > 0 ? C.chrome : C.darkTrim;
+}
+}
+// Hood scoop / crease
+if (n[1] > 0.5 && Math.abs(z) < 0.22 && x > 0.68 && x < 1.28) {
+return mix3(C.beigeLight, [1, 0.96, 0.86], 0.5);
+}
+return bodyPaint(x, y, z);
+});
+
+// Front & rear heavy-duty bumpers (الصدام الأمامي والخلفي)
+addBox(1.38, 1.48, -0.26, -0.13, -0.54, 0.54, 5500, () => C.chrome);
+addBox(-1.52, -1.45, -0.26, -0.15, -0.54, 0.54, 4200, () => C.darkTrim);
+
+// Snorkel on right A-pillar (سنوركل الشاص المميز)
+addLineSeg([0.52, 0.16, 0.52], [0.42, 0.58, 0.49], C.darkTrim, 26);
+addBox(0.38, 0.47, 0.56, 0.64, 0.46, 0.53, 1400, () => C.darkTrim);
+
+// Side mirrors
+addBox(0.36, 0.42, 0.24, 0.36, 0.51, 0.60, 1100, () => C.chrome);
+addBox(0.36, 0.42, 0.24, 0.36, -0.60, -0.51, 1100, () => C.chrome);
+
+// 4 Big Off-road Wheels
+addWheel(0.96, -0.25, 0.50, 0.27, 0.16, 6500);
+addWheel(0.96, -0.25, -0.50, 0.27, 0.16, 6500);
+addWheel(-0.92, -0.25, 0.50, 0.27, 0.16, 6500);
+addWheel(-0.92, -0.25, -0.50, 0.27, 0.16, 6500);
+
+// Spare tire mounted behind cab / rear
+addWheel(-1.51, -0.02, 0.0, 0.24, 0.14, 3800);
+
+// Subtle glowing constellation lines around the Shas
+const bins = new Map(), bh = 0.04;
+surfSamples.forEach((p, i) => { const k = Math.floor(p[1] / bh); if (!bins.has(k)) bins.set(k, []); bins.get(k).push(i); });
+let made = 0, guard = 0;
+while (made < 4500 && guard++ < 180000) {
+const a = surfSamples[rand() * surfSamples.length | 0];
+const row = bins.get(Math.floor(a[1] / bh) + (rand() * 3 | 0) - 1); if (!row) continue;
+const b = surfSamples[row[rand() * row.length | 0]], dx = Math.abs(a[0] - b[0]);
+if (dx < 0.18 || dx > 0.85) continue;
+const z = Math.min(a[2], b[2]) - rnd(0.08, 0.22), g = rnd(0.35, 0.85);
+const col = [g * 0.96, g * 0.86, g * 0.66];
+put(CONN, [a[0], a[1], z], col, [0, 0, 0], rand(), 0);
+put(CONN, [b[0], b[1], z], col, [0, 0, 0], rand(), 0);
+made++;
+}
+}
+buildShas();
+
+const VS = `
+attribute vec3 aPos, aCol, aVec; attribute vec2 aSF;
+uniform mat3 uR; uniform float uT, uF, uAsp, uPs, uAlpha, uBias, uHair;
+varying vec4 vC;
+vec3 flow(vec3 p, float t){
+return vec3(
+sin(p.y*2.2 + t*0.65) + 0.5*sin(p.z*3.1 + p.x*1.3 + t*0.45),
+sin(p.x*2.4 + t*0.55 + 1.7) + 0.5*sin(p.z*2.7 - t*0.41 + p.y*0.9),
+sin(p.x*2.9 + p.y*1.1 + t*0.43) + 0.5*sin(p.y*2.5 - t*0.52));
+}
+void main(){
+float s = aSF.x, tip = aSF.y;
+vec3 p = aPos;
+p += 0.014 * flow(p, uT);
+p += 0.003 * vec3(sin(uT*2.3 + s*90.0), cos(uT*2.9 + s*70.0), sin(uT*1.7 + s*50.0));
+vec3 hv = aVec * uHair * (0.7 + 0.5*sin(uT*1.4 + s*40.0));
+p += tip * hv;
+vec3 q = uR * p;
+float w = 5.6 - q.z;
+gl_Position = vec4(q.x*uF/uAsp, (q.y + 0.05)*uF, (-q.z*0.15 - uBias)*w, w);
+gl_PointSize = uPs * 6.2 / w;
+vC = vec4(aCol, uAlpha * (1.0 - 0.45*tip));
+}`;
+const FS = `precision mediump float; varying vec4 vC; void main(){ gl_FragColor = vC; }`;
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog); gl.useProgram(prog);
+const loc = {}; for (const n of ['aPos', 'aCol', 'aVec', 'aSF']) loc[n] = gl.getAttribLocation(prog, n);
+const U = {}; for (const n of ['uR', 'uT', 'uF', 'uAsp', 'uPs', 'uAlpha', 'uBias', 'uHair']) U[n] = gl.getUniformLocation(prog, n);
+
+function buf(arr) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW); return { b, n: arr.length / 11 }; }
+const B = { pts: buf(PTS), hair: buf(HAIR), conn: buf(CONN) };
+function bind(o) {
+gl.bindBuffer(gl.ARRAY_BUFFER, o.b); const S = 44;
+gl.enableVertexAttribArray(loc.aPos); gl.vertexAttribPointer(loc.aPos, 3, gl.FLOAT, false, S, 0);
+gl.enableVertexAttribArray(loc.aCol); gl.vertexAttribPointer(loc.aCol, 3, gl.FLOAT, false, S, 12);
+gl.enableVertexAttribArray(loc.aVec); gl.vertexAttribPointer(loc.aVec, 3, gl.FLOAT, false, S, 24);
+gl.enableVertexAttribArray(loc.aSF); gl.vertexAttribPointer(loc.aSF, 2, gl.FLOAT, false, S, 36);
+}
+
+let W, H, DPR;
+function resize() {
+DPR = Math.min(window.devicePixelRatio || 1, 2);
+W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR;
+gl.viewport(0, 0, cv.width, cv.height);
+}
+addEventListener('resize', resize); resize();
+
+const mouse = { x: 0.45, y: -0.12, tx: 0.45, ty: -0.12 };
+addEventListener('pointermove', e => { mouse.tx = e.clientX / W * 2 - 1; mouse.ty = e.clientY / H * 2 - 1; });
+let paused = false, t = 0, last = performance.now();
+addEventListener('keydown', e => { if (e.key === ' ') { paused = !paused; e.preventDefault(); } });
+
+function frameLoop(now) {
+const dt = Math.min(0.05, (now - last) / 1000); last = now; if (!paused) t += dt;
+mouse.x += (mouse.tx - mouse.x) * 0.05; mouse.y += (mouse.ty - mouse.y) * 0.05;
+const ay = Math.sin(t * 0.25) * 0.22 + mouse.x * 0.65 - 0.55;
+const ax = Math.sin(t * 0.18 + 1) * 0.04 + mouse.y * 0.22 + 0.16;
+const cy = Math.cos(ay), sy = Math.sin(ay), cx = Math.cos(ax), sx = Math.sin(ax);
+const R = [cy, sx * sy, -cx * sy, 0, cx, sx, sy, -sx * cy, cx * cy];
+const asp = cv.width / cv.height;
+gl.depthMask(true);
+gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+gl.uniformMatrix3fv(U.uR, false, R);
+gl.uniform1f(U.uT, t); gl.uniform1f(U.uAsp, asp);
+gl.uniform1f(U.uF, Math.min(5.6 / 2.2, 5.6 * asp / 2.6));
+gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height, cv.width * 1.2) / 900 * 2.5));
+gl.uniform1f(U.uHair, 1.0 + 0.4 * Math.sin(t * 0.55));
+
+gl.disable(gl.BLEND); gl.depthMask(true);
+gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uBias, 0);
+bind(B.pts); gl.drawArrays(gl.POINTS, 0, B.pts.n);
+
+gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+gl.uniform1f(U.uAlpha, 0.22);
+bind(B.conn); gl.drawArrays(gl.LINES, 0, B.conn.n);
+gl.uniform1f(U.uAlpha, 0.7); gl.uniform1f(U.uBias, 0.004);
+bind(B.hair); gl.drawArrays(gl.LINES, 0, B.hair.n);
+requestAnimationFrame(frameLoop);
+}
+requestAnimationFrame(frameLoop);
+</script>
+</body>
+</html>
